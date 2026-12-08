@@ -15,11 +15,12 @@
   font-weight: normal;
   font-style: normal;
 }
+/* cores (levemente escurecidas para não ofuscar) */
 html, body {
   margin: 0;
   padding: 0;
   background: #121212;
-  color: #fff;
+  color: #c4c4c4;
   height: 100%;
 }
 body {
@@ -33,7 +34,7 @@ body {
   width: 640px;
   margin: 24px auto 0 auto;
   padding: 26px 0 26px 0;
-  background: #1f1f1f;
+  background: #1c1c1c;
   -webkit-border-radius: 26px;
   border-radius: 26px;
 }
@@ -47,7 +48,7 @@ body {
 #rule {
   height: 4px;
   margin: 22px 36px 22px 36px;
-  background: #fff;
+  background: #9a9a9a;
   -webkit-border-radius: 2px;
   border-radius: 2px;
   -webkit-transform: rotate(-0.4deg);
@@ -58,9 +59,11 @@ body {
   padding: 0;
   list-style: none;
 }
+/* a altura de cada linha é calculada no script, para a lista sempre caber na tela */
 .row {
   display: block;
-  height: 98px;
+  height: 90px;
+  line-height: 90px;
   padding: 0 40px;
   white-space: nowrap;
   cursor: pointer;
@@ -68,47 +71,51 @@ body {
 .box {
   display: inline-block;
   vertical-align: middle;
-  width: 70px;
-  height: 70px;
-  margin-top: 14px;
-  background: #3d3d3d;
-  -webkit-border-radius: 14px;
-  border-radius: 14px;
+  width: 56px;
+  height: 56px;
+  background: #333;
+  -webkit-border-radius: 11px;
+  border-radius: 11px;
 }
 .done .box {
-  background: #4f9e4f;
+  background: #3e7a42;
 }
 .label {
   display: inline-block;
   vertical-align: middle;
-  margin: 14px 0 0 34px;
-  font-size: 54px;
-  line-height: 70px;
+  margin-left: 28px;
+  font-size: 44px;
+  line-height: 56px;
+}
+.alert .label {
+  color: #cc5a36;
 }
 .pressed .box {
   -webkit-transform: scale(0.92);
   transform: scale(0.92);
 }
 
-.alert .label {
-  color: #ff6a3d;
+/* piscar suave: itens com horário, de 30 min antes até 10 min depois */
+@-webkit-keyframes pulse {
+  from { opacity: 1; }
+  to   { opacity: 0.3; }
 }
-/* dias com 9+ itens (dia 5, dia 23) */
-#list.long .row { height: 90px; }
-#list.long .box { width: 64px; height: 64px; margin-top: 13px; }
-#list.long .label { font-size: 50px; line-height: 64px; margin-top: 13px; }
+@keyframes pulse {
+  from { opacity: 1; }
+  to   { opacity: 0.3; }
+}
+.blink {
+  -webkit-animation: pulse 1.2s ease-in-out infinite alternate;
+  animation: pulse 1.2s ease-in-out infinite alternate;
+}
 
 /* iPad deitado: tela mais baixa, encolhe um pouco (a prioridade é o iPad em pé) */
 @media (orientation: landscape) {
   #card { margin-top: 8px; padding: 10px 0 12px 0; }
   #clock { font-size: 42px; height: 44px; line-height: 44px; }
   #rule { margin: 10px 36px 10px 36px; }
-  .row { height: 78px; }
-  .box { width: 60px; height: 60px; margin-top: 9px; }
-  .label { font-size: 48px; line-height: 60px; margin-top: 9px; }
-  #list.long .row { height: 69px; }
-  #list.long .box { width: 54px; height: 54px; margin-top: 7px; }
-  #list.long .label { font-size: 44px; line-height: 54px; margin-top: 7px; }
+  .box { width: 46px; height: 46px; -webkit-border-radius: 9px; border-radius: 9px; }
+  .label { font-size: 38px; line-height: 46px; margin-left: 24px; }
 }
 </style>
 </head>
@@ -133,17 +140,28 @@ body {
     "night carbolitium",
     "meditation"
   ];
-  // tarefas que só aparecem em um dia do mês (entram no topo, em laranja)
+  // tarefas de um dia da semana (0 = domingo, 1 = segunda, 2 = terça ...)
+  // "after": entra logo abaixo dessa tarefa; sem "after", entra no fim
+  var WEEKLY = [
+    { weekday: 2, name: "therapy 20:40", after: "desduo", alert: true }
+  ];
+  // tarefas de um dia do mês (entram no topo, em laranja)
   var MONTHLY = [
     { day: 5,  name: "rent and condominium" },
     { day: 23, name: "itau card bill" }
   ];
+  // itens com horário no nome (ex.: "20:40") piscam nesta janela, se não estiverem marcados
+  var BLINK_BEFORE_MIN = 30;
+  var BLINK_AFTER_MIN = 10;
+
   var STORAGE_KEY = "ipad1list";
   var DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
   var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  var MAX_ROW = 90;   // altura máxima de uma linha (px), iPad em pé
+  var MAX_ROW_LANDSCAPE = 70;
 
   var state = null;   // { day: "AAAA-MM-DD", done: { "nome da tarefa": true } }
-  var tasks = [];     // lista de hoje: [{ name, alert }]
+  var tasks = [];     // lista de hoje: [{ name, alert, minutes }]
   var rows = [];
   var memoryStore = null; // usado se o localStorage falhar (ex.: navegação privada)
 
@@ -154,15 +172,39 @@ body {
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
 
+  // "therapy 20:40" -> 1240 (minutos desde a meia-noite); sem horário -> null
+  function timeInName(name) {
+    var m = /(\d{1,2}):(\d{2})/.exec(name);
+    if (!m) return null;
+    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  }
+
+  function makeTask(name, alert) {
+    return { name: name, alert: !!alert, minutes: timeInName(name) };
+  }
+
+  function indexOfName(list, name) {
+    for (var i = 0; i < list.length; i++) if (list[i].name === name) return i;
+    return -1;
+  }
+
   function tasksForToday() {
-    var dayOfMonth = new Date().getDate();
+    var d = new Date();
     var list = [];
-    var i;
-    for (i = 0; i < MONTHLY.length; i++) {
-      if (MONTHLY[i].day === dayOfMonth) list.push({ name: MONTHLY[i].name, alert: true });
+    var i, pos;
+    for (i = 0; i < DAILY.length; i++) list.push(makeTask(DAILY[i], false));
+    for (i = 0; i < WEEKLY.length; i++) {
+      if (WEEKLY[i].weekday !== d.getDay()) continue;
+      pos = WEEKLY[i].after ? indexOfName(list, WEEKLY[i].after) : -1;
+      var t = makeTask(WEEKLY[i].name, WEEKLY[i].alert);
+      if (pos >= 0) list.splice(pos + 1, 0, t);
+      else list.push(t);
     }
-    for (i = 0; i < DAILY.length; i++) list.push({ name: DAILY[i], alert: false });
-    return list;
+    var top = [];
+    for (i = 0; i < MONTHLY.length; i++) {
+      if (MONTHLY[i].day === d.getDate()) top.push(makeTask(MONTHLY[i].name, true));
+    }
+    return top.concat(list);
   }
 
   function freshState() {
@@ -203,12 +245,38 @@ body {
     document.getElementById("clock").innerHTML = txt;
   }
 
+  function shouldBlink(task, nowMin) {
+    if (task.minutes === null || state.done[task.name]) return false;
+    return nowMin >= task.minutes - BLINK_BEFORE_MIN && nowMin < task.minutes + BLINK_AFTER_MIN;
+  }
+
   function render() {
+    var d = new Date();
+    var nowMin = d.getHours() * 60 + d.getMinutes();
     for (var i = 0; i < rows.length; i++) {
       var c = "row";
       if (tasks[i].alert) c += " alert";
       if (state.done[tasks[i].name]) c += " done";
-      rows[i].className = c;
+      if (shouldBlink(tasks[i], nowMin)) c += " blink";
+      // só troca a classe se mudou, para não reiniciar a animação
+      if (rows[i].className !== c) rows[i].className = c;
+    }
+  }
+
+  // ajusta a altura das linhas para a lista inteira caber na tela
+  function layout() {
+    if (!rows.length) return;
+    var landscape = window.innerWidth > window.innerHeight;
+    var maxRow = landscape ? MAX_ROW_LANDSCAPE : MAX_ROW;
+    var list = document.getElementById("list");
+    var top = list.getBoundingClientRect().top + (window.pageYOffset || 0);
+    var avail = window.innerHeight - top - (landscape ? 20 : 34);
+    var h = Math.floor(avail / rows.length);
+    if (h > maxRow) h = maxRow;
+    if (h < 56) h = 56;
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].style.height = h + "px";
+      rows[i].style.lineHeight = h + "px";
     }
   }
 
@@ -226,16 +294,16 @@ body {
     list.innerHTML = "";
     rows = [];
     tasks = tasksForToday();
-    // com mais de 8 itens, aperta o espaçamento para caber na tela
-    list.className = tasks.length > 8 ? "long" : "";
     for (var i = 0; i < tasks.length; i++) {
       var li = document.createElement("li");
+      li.className = "row";
       li.innerHTML = '<span class="box"></span><span class="label"></span>';
       li.childNodes[1].appendChild(document.createTextNode(tasks[i].name));
       attach(li, i);
       list.appendChild(li);
       rows.push(li);
     }
+    layout();
     render();
   }
 
@@ -267,6 +335,7 @@ body {
   function tick() {
     updateClock();
     checkReset();
+    render();
   }
 
   // impede a página de "quicar" ao arrastar o dedo
@@ -278,11 +347,14 @@ body {
   updateClock();
   save();
 
-  // a cada 10s atualiza o relógio e verifica a virada do dia
+  // a cada 10s atualiza o relógio, o piscar e verifica a virada do dia
   setInterval(tick, 10000);
   // quando o iPad acorda / volta para a aba, verifica na hora
   window.addEventListener("pageshow", tick, false);
   window.addEventListener("focus", tick, false);
+  // ao girar o iPad, recalcula a altura das linhas
+  window.addEventListener("orientationchange", function () { setTimeout(layout, 300); }, false);
+  window.addEventListener("resize", layout, false);
 })();
 </script>
 </body>
